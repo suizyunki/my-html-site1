@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>オリジナル水準器</title>
+<style>
+  /* 基本的な画面設定 */
+  body {
+    margin: 0;
+    overflow: hidden;
+    font-family: 'Helvetica Neue', Arial, sans-serif;
+    color: white;
+    touch-action: none; /* デフォルトのスクロールを防止 */
+  }
+
+  /* 背景の上半分と下半分 */
+  .bg-half {
+    position: absolute;
+    width: 100%;
+    height: 50%;
+    z-index: -1;
+    transition: background-color 0.3s ease;
+  }
+  #top-half { top: 0; background-color: #222; }
+  #bottom-half { bottom: 0; background-color: #222; }
+
+  /* アプリ全体のコンテナ */
+  #app-container {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    position: relative;
+    z-index: 1;
+  }
+
+  /* 水準器の枠（円） */
+  #level-circle {
+    position: relative;
+    width: 250px;
+    height: 250px;
+    border-radius: 50%;
+    border: 2px solid rgba(255, 255, 255, 0.4);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  /* 十字の線 */
+  .crosshair {
+    position: absolute;
+    background: rgba(255, 255, 255, 0.4);
+  }
+  #line-x { width: 100%; height: 2px; }
+  #line-y { width: 2px; height: 100%; }
+
+  /* 水の泡（動く球） */
+  #bubble {
+    position: absolute;
+    width: 60px;
+    height: 60px;
+    background-color: white;
+    border-radius: 50%;
+    box-shadow: 0 4px 10px rgba(0,0,0,0.3);
+    /* 動きを少し滑らかにする */
+    transition: transform 0.05s linear; 
+  }
+
+  /* 角度表示テキスト */
+  #angle-text {
+    font-size: 64px;
+    font-weight: 300;
+    margin-top: 40px;
+    text-shadow: 0 2px 5px rgba(0,0,0,0.5);
+  }
+
+  /* iOS用のセンサー許可ボタン */
+  #start-btn {
+    padding: 15px 30px;
+    font-size: 18px;
+    background: #007aff;
+    color: white;
+    border: none;
+    border-radius: 10px;
+    cursor: pointer;
+    box-shadow: 0 4px 6px rgba(0,0,0,0.2);
+  }
+
+  /* 隠す用のクラス */
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+
+  <div id="top-half" class="bg-half"></div>
+  <div id="bottom-half" class="bg-half"></div>
+
+  <div id="app-container">
+    <button id="start-btn">センサーを起動する</button>
+
+    <div id="main-ui" class="hidden">
+      <div id="level-circle">
+        <div id="line-x" class="crosshair"></div>
+        <div id="line-y" class="crosshair"></div>
+        <div id="bubble"></div>
+      </div>
+      <div id="angle-text">0°</div>
+    </div>
+  </div>
+
+<script>
+  // HTML要素の取得
+  const startBtn = document.getElementById('start-btn');
+  const mainUi = document.getElementById('main-ui');
+  const bubble = document.getElementById('bubble');
+  const angleText = document.getElementById('angle-text');
+  const topHalf = document.getElementById('top-half');
+  const bottomHalf = document.getElementById('bottom-half');
+
+  // 変数の初期化
+  let currentBeta = 0; // 前後の傾き
+  let currentGamma = 0; // 左右の傾き
+  let offsetBeta = 0; // タップした時の基準点（前後）
+  let offsetGamma = 0; // タップした時の基準点（左右）
+  let isCalibrated = false; // 基準点が設定されているか
+
+  // 【応用】ここを変えると色がカスタマイズできます
+  const COLOR_DEFAULT = '#222222'; // 通常時の背景
+  const COLOR_LEVEL = '#34c759';   // 水平になった時の背景（緑）
+  const COLOR_CALIBRATED_TOP = '#ff9500'; // タップ時の上半分（オレンジ）
+  const COLOR_CALIBRATED_BOTTOM = '#007aff'; // タップ時の下半分（青）
+
+  // iOS 13以上のセンサー許可リクエスト
+  startBtn.addEventListener('click', () => {
+    if (typeof DeviceOrientationEvent.requestPermission === 'function') {
+      DeviceOrientationEvent.requestPermission()
+        .then(permissionState => {
+          if (permissionState === 'granted') {
+            startApp();
+          } else {
+            alert('センサーの利用が許可されませんでした。');
+          }
+        })
+        .catch(console.error);
+    } else {
+      // iOS 13未満やAndroidなどの場合
+      startApp();
+    }
+  });
+
+  // アプリ開始処理
+  function startApp() {
+    startBtn.classList.add('hidden');
+    mainUi.classList.remove('hidden');
+    
+    // センサーのイベントリスナーを登録
+    window.addEventListener('deviceorientation', handleOrientation);
+    
+    // 画面タップでゼロ点をリセット（キャリブレーション）
+    document.body.addEventListener('click', () => {
+      // 基準点を現在の傾きに更新
+      offsetBeta = currentBeta;
+      offsetGamma = currentGamma;
+      isCalibrated = true;
+      
+      // 背景色を変更
+      topHalf.style.backgroundColor = COLOR_CALIBRATED_TOP;
+      bottomHalf.style.backgroundColor = COLOR_CALIBRATED_BOTTOM;
+    });
+  }
+
+  // 傾きセンサーの値を取得して画面を更新する処理
+  function handleOrientation(event) {
+    // センサーからの生データを取得（nullの場合は0にする）
+    currentBeta = event.beta || 0;   // [-180, 180] 前後の傾き
+    currentGamma = event.gamma || 0; // [-90, 90] 左右の傾き
+
+    // 基準点（オフセット）を引いた相対的な角度を計算
+    let displayBeta = currentBeta - offsetBeta;
+    let displayGamma = currentGamma - offsetGamma;
+
+    // 泡の移動範囲を制限（円の半径125px - 泡の半径30px = 最大95px）
+    const maxDistance = 95;
+    
+    // 角度をピクセル移動量に変換（感度調整）
+    let moveY = displayBeta * 2; // 前後
+    let moveX = displayGamma * 2; // 左右
+
+    // ピタゴラスの定理で中心からの距離を計算し、枠をはみ出さないように制限
+    const distance = Math.sqrt(moveX * moveX + moveY * moveY);
+    if (distance > maxDistance) {
+      const ratio = maxDistance / distance;
+      moveX *= ratio;
+      moveY *= ratio;
+    }
+
+    // 泡を動かす
+    bubble.style.transform = `translate(${moveX}px, ${moveY}px)`;
+
+    // 総合的な傾き角度を計算して表示（大雑把な傾き）
+    const tiltAngle = Math.round(Math.sqrt(displayBeta * displayBeta + displayGamma * displayGamma));
+    angleText.innerText = `${tiltAngle}°`;
+
+    // 完全に水平（0度）になった時の色変更処理
+    if (tiltAngle === 0) {
+      topHalf.style.backgroundColor = COLOR_LEVEL;
+      bottomHalf.style.backgroundColor = COLOR_LEVEL;
+    } else {
+      // 水平じゃない場合、タップ設定済みなら専用色、未設定ならデフォルト色に戻す
+      if (isCalibrated) {
+        topHalf.style.backgroundColor = COLOR_CALIBRATED_TOP;
+        bottomHalf.style.backgroundColor = COLOR_CALIBRATED_BOTTOM;
+      } else {
+        topHalf.style.backgroundColor = COLOR_DEFAULT;
+        bottomHalf.style.backgroundColor = COLOR_DEFAULT;
+      }
+    }
+  }
+</script>
+</body>
+</html>
